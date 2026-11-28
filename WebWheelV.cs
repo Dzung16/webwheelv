@@ -22,15 +22,18 @@ public class VehicleRadialMenu : Script
 	private static readonly bool DebugMessages = false;   // set to true to see on-screen debug messages
 	private static readonly bool ShowKeybindFeedback = false;  // short on-screen messages for keybinds (when used / assigned)
 	// ----- Touch (iPhone / tablet, via Steam Link, Moonlight, Parsec...) -----
-	private static readonly bool TouchSupport = true;        // a finger tap on a button picks it (touch position is read as an absolute pointer)
+	private static readonly bool TouchSupport = false;        // a finger tap on a button picks it (touch position is read as an absolute pointer)
 	private static readonly bool TapToStayOpen = true;       // quickly tapping the menu key keeps the menu open; tap a button to use it
 	private const int TapOpenMs = 350;                       // a press shorter than this counts as a tap (menu stays open)
 	private const float TouchHoverDistance = 62f;            // bigger hit area around each button while using touch (normal: HoverDistance)
 	private const float TouchExtraReach = 12f;               // extra hit area for the two square boxes while using touch
-	private static readonly bool SwipeSnap = true;            // a swipe jumps the cursor to the next button in that direction (for apps that only send swipes as "look")
+	private static readonly bool SwipeSnap = false;           // a swipe jumps the cursor to the next button in that direction (for apps that only send swipes as "look")
+	private const float StickySwipeMul = 2.2f;               // cursor speed multiplier while the menu is open in tap mode (higher = shorter swipe)
+	private const float NearButtonSlow = 0.45f;              // cursor slows to this fraction of its speed while it is on a button, so it is easy to stop there
+	private const float HoverKeepFactor = 1.3f;              // the highlighted button stays highlighted until the cursor is this many times its hit distance away
 	private const float SwipeStepDistance = 0.12f;           // how much swipe (sum of the look values) makes one jump; lower = more sensitive
 	private const int SwipeIdleResetMs = 150;                // pause in the swipe that forgets the part-swipe so far
-	private static readonly bool TouchDebug = true;           // shows live pointer numbers at the bottom of the screen while the menu is open (turn off when it works)
+	private static readonly bool TouchDebug = false;           // shows live pointer numbers at the bottom of the screen while the menu is open (turn off when it works)
 	private const float TouchMoveEpsilon = 0.002f;           // how far the pointer must move (0-1 of the screen) to count as touch
 
 	private static readonly bool ControllerSupport = true;   // gamepad (Xbox / XInput) buttons for opening the menu and for keybinds
@@ -635,8 +638,15 @@ public class VehicleRadialMenu : Script
 			openKeyHeld = true;
 			if (menuOpen)
 			{
-				// menu opened by a tap: pressing the key again closes it
-				if (stickyOpen && firstPress && bindingId == null) CloseMenu();
+				// menu opened by a tap: pressing the key again runs the highlighted button (if any) and closes
+				if (stickyOpen && firstPress && bindingId == null)
+				{
+					stickyOpen = false;
+					openedAtMs = 0;
+					clickedThisHold = false;
+					OnOpenReleased();
+					openSuppressed = true;   // the key is still down: ignore its auto-repeat so the menu doesn't reopen (cleared on key up)
+				}
 				return;
 			}
 
@@ -1675,8 +1685,11 @@ public class VehicleRadialMenu : Script
 
 		if (!snapMode && !touchMoved)
 		{
-			cursorX += dx * Sensitivity * 0.1f;
-			cursorY += dy * Sensitivity * 0.1f;
+			float speed = Sensitivity * 0.1f;
+			if (stickyOpen) speed *= StickySwipeMul;
+			if (stickyOpen && hovered >= 0) speed *= NearButtonSlow;
+			cursorX += dx * speed;
+			cursorY += dy * speed;
 		}
 
 		// keep the cursor on screen (rectangular limit, so the corner button is reachable)
@@ -1689,6 +1702,7 @@ public class VehicleRadialMenu : Script
 		float len = (float)Math.Sqrt(px * px + py * py);
 		float extra = touchUsed ? TouchExtraReach : 0f;   // bigger targets for a finger
 
+		int prevHovered = hovered;
 		hovered = -1;
 		boxHovered = false;
 		alarmHovered = false;
@@ -1761,7 +1775,8 @@ public class VehicleRadialMenu : Script
 		if (len < DeadZone) return;
 
 		// Pick the nearest button center to the cursor
-		float best = touchUsed ? TouchHoverDistance : HoverDistance;
+		float reachD = stickyOpen ? TouchHoverDistance : HoverDistance;
+		float best = reachD;
 		for (int i = 0; i < entries.Count; i++)
 		{
 			float ddx = px - entries[i].X;
@@ -1772,6 +1787,15 @@ public class VehicleRadialMenu : Script
 				best = d;
 				hovered = i;
 			}
+		}
+
+		// keep the button that was highlighted until the cursor clearly leaves it (so a shaky finger doesn't skip to a neighbour)
+		if (stickyOpen && prevHovered >= 0 && prevHovered < entries.Count && hovered != prevHovered)
+		{
+			float pdx = px - entries[prevHovered].X;
+			float pdy = py - entries[prevHovered].Y;
+			float pd = (float)Math.Sqrt(pdx * pdx + pdy * pdy);
+			if (pd < reachD * HoverKeepFactor && (hovered < 0 || best > pd * 0.7f)) hovered = prevHovered;
 		}
 	}
 
