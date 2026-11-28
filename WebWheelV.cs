@@ -21,6 +21,14 @@ public class VehicleRadialMenu : Script
 	private static readonly float SlowMoScale = 0.2f;     // game speed while the menu is open and the slow-mo button is on (1.0 = normal, 0.2 = slow-mo)
 	private static readonly bool DebugMessages = false;   // set to true to see on-screen debug messages
 	private static readonly bool ShowKeybindFeedback = false;  // short on-screen messages for keybinds (when used / assigned)
+	// ----- Touch (iPhone / tablet, via Steam Link, Moonlight, Parsec...) -----
+	private static readonly bool TouchSupport = true;        // a finger tap on a button picks it (touch position is read as an absolute pointer)
+	private static readonly bool TapToStayOpen = true;       // quickly tapping the menu key keeps the menu open; tap a button to use it
+	private const int TapOpenMs = 350;                       // a press shorter than this counts as a tap (menu stays open)
+	private const float TouchHoverDistance = 62f;            // bigger hit area around each button while using touch (normal: HoverDistance)
+	private const float TouchExtraReach = 12f;               // extra hit area for the two square boxes while using touch
+	private const float TouchMoveEpsilon = 0.002f;           // how far the pointer must move (0-1 of the screen) to count as touch
+
 	private static readonly bool ControllerSupport = true;   // gamepad (Xbox / XInput) buttons for opening the menu and for keybinds
 	private static readonly bool ControllerSnap = true;      // controller: the right stick jumps between buttons instead of moving a free cursor
 	private const float SnapStickThreshold = 0.55f;          // how far the stick must be pushed to jump to the next button (0 to 1)
@@ -175,6 +183,10 @@ public class VehicleRadialMenu : Script
 	private readonly Dictionary<int, string> lastStation = new Dictionary<int, string>();
 
 	private bool menuOpen;
+	private bool stickyOpen;          // opened with a quick tap: stays open until a tap on empty space or the menu key again
+	private int openedAtMs;           // Environment.TickCount when the menu opened
+	private float lastAbsX = -1f, lastAbsY = -1f;   // last absolute pointer position (0-1), -1 = unknown
+	private bool touchUsed;           // the absolute pointer (finger) moved more recently than the mouse / stick
 	private bool clickedThisHold;   // a button was already clicked during the current hold
 	private bool boxHovered;        // the cursor is over the "keep engine running" box
 	private bool alarmHovered;      // the cursor is over the "car alarm" box
@@ -617,7 +629,12 @@ public class VehicleRadialMenu : Script
 			if (openSuppressed) return;   // the menu key was just changed and is still held
 
 			openKeyHeld = true;
-			if (menuOpen) return;
+			if (menuOpen)
+			{
+				// menu opened by a tap: pressing the key again closes it
+				if (stickyOpen && firstPress && bindingId == null) CloseMenu();
+				return;
+			}
 
 			Debug(OpenKey + " key detected");
 
@@ -663,6 +680,13 @@ public class VehicleRadialMenu : Script
 		{
 			// While a key is being assigned the menu stays open; it closes when that finishes
 			if (bindingId != null) return;
+
+			// A quick tap on the menu key with nothing hovered: keep the menu open so a finger / click can pick a button
+			if (TapToStayOpen && !stickyOpen && Environment.TickCount - openedAtMs < TapOpenMs && !AnyHovered())
+			{
+				stickyOpen = true;
+				return;
+			}
 
 			// Releasing the key over the top-right button asks for a new menu key
 			if (ActivateOnRelease && cornerHovered && !clickedThisHold)
@@ -711,6 +735,11 @@ public class VehicleRadialMenu : Script
 	private void OpenMenu(bool byPad = false)
 	{
 		menuOpen = true;
+		stickyOpen = false;
+		openedAtMs = Environment.TickCount;
+		lastAbsX = -1f;
+		lastAbsY = -1f;
+		touchUsed = false;
 		menuOpenedByPad = byPad;
 		padBlock = true;
 		clickedThisHold = false;
@@ -737,6 +766,7 @@ public class VehicleRadialMenu : Script
 	{
 		if (!menuOpen) return;
 		menuOpen = false;
+		stickyOpen = false;
 		menuOpenedByPad = false;
 		padBlock = true;
 		padCapturePeak = 0;
@@ -1329,6 +1359,34 @@ public class VehicleRadialMenu : Script
 			else if (alarmHovered) MenuToggleAlarm(veh);
 			else MenuToggle(veh, entries[hovered]);
 		}
+		else if (stickyOpen && bindingId == null && !AnyHovered() &&
+				 (padClick || Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, (int)Control.Attack)))
+		{
+			CloseMenu();   // tap on empty space closes a menu that was opened with a tap
+		}
+	}
+
+	private bool AnyHovered()
+	{
+		return hovered >= 0 || boxHovered || alarmHovered || cornerHovered || blurHovered || blinkSoundHovered || slowMoHovered || permBeltHovered;
+	}
+
+	// Touch / absolute pointer: the game reports where the cursor is (0-1 of the screen). When it moves, put our cursor there.
+	private bool UpdateTouchPointer()
+	{
+		if (!TouchSupport) return false;
+
+		float ax = Function.Call<float>(Hash.GET_DISABLED_CONTROL_NORMAL, 0, (int)Control.CursorX);
+		float ay = Function.Call<float>(Hash.GET_DISABLED_CONTROL_NORMAL, 0, (int)Control.CursorY);
+
+		bool moved = lastAbsX >= 0f && (Math.Abs(ax - lastAbsX) > TouchMoveEpsilon || Math.Abs(ay - lastAbsY) > TouchMoveEpsilon);
+		lastAbsX = ax;
+		lastAbsY = ay;
+		if (!moved) return false;
+
+		cursorX = (ax - 0.5f) * 1280f;
+		cursorY = (ay - 0.5f) * 720f;
+		return true;
 	}
 
 	private void DisableGameplayControls()
@@ -1487,7 +1545,22 @@ public class VehicleRadialMenu : Script
 		float dx = Function.Call<float>(Hash.GET_DISABLED_CONTROL_NORMAL, 0, (int)Control.LookLeftRight);
 		float dy = Function.Call<float>(Hash.GET_DISABLED_CONTROL_NORMAL, 0, (int)Control.LookUpDown);
 
-		if (ControllerSupport && ControllerSnap)
+		bool touchMoved = UpdateTouchPointer();
+		if (touchMoved)
+		{
+			touchUsed = true;
+			snapMode = false;
+		}
+		else if (Math.Abs(dx) > 0.01f || Math.Abs(dy) > 0.01f)
+		{
+			touchUsed = false;   // the real mouse moved
+		}
+
+		if (touchMoved)
+		{
+			// the finger decides the position this frame
+		}
+		else if (ControllerSupport && ControllerSnap)
 		{
 			float stickMag = (float)Math.Sqrt(padStickX * padStickX + padStickY * padStickY);
 			if (stickMag > 0.25f)
@@ -1507,7 +1580,7 @@ public class VehicleRadialMenu : Script
 			snapMode = false;
 		}
 
-		if (!snapMode)
+		if (!snapMode && !touchMoved)
 		{
 			cursorX += dx * Sensitivity * 0.1f;
 			cursorY += dy * Sensitivity * 0.1f;
@@ -1521,6 +1594,7 @@ public class VehicleRadialMenu : Script
 		float py = snapMode ? snapY : cursorY;
 
 		float len = (float)Math.Sqrt(px * px + py * py);
+		float extra = touchUsed ? TouchExtraReach : 0f;   // bigger targets for a finger
 
 		hovered = -1;
 		boxHovered = false;
@@ -1574,7 +1648,7 @@ public class VehicleRadialMenu : Script
 		// the square "keep engine running" box
 		float boxDx = px - KeepEngineBoxX;
 		float boxDy = py - KeepEngineBoxY;
-		float reach = KeepEngineBoxSize / 2f + 6f;
+		float reach = KeepEngineBoxSize / 2f + 6f + extra;
 		if (Math.Abs(boxDx) <= reach && Math.Abs(boxDy) <= reach)
 		{
 			boxHovered = true;
@@ -1584,7 +1658,7 @@ public class VehicleRadialMenu : Script
 		// the square "car alarm" box on the left
 		float alarmDx = px - AlarmBoxX;
 		float alarmDy = py - AlarmBoxY;
-		float alarmReach = AlarmBoxSize / 2f + 6f;
+		float alarmReach = AlarmBoxSize / 2f + 6f + extra;
 		if (Math.Abs(alarmDx) <= alarmReach && Math.Abs(alarmDy) <= alarmReach)
 		{
 			alarmHovered = true;
@@ -1594,7 +1668,7 @@ public class VehicleRadialMenu : Script
 		if (len < DeadZone) return;
 
 		// Pick the nearest button center to the cursor
-		float best = HoverDistance;
+		float best = touchUsed ? TouchHoverDistance : HoverDistance;
 		for (int i = 0; i < entries.Count; i++)
 		{
 			float ddx = px - entries[i].X;
