@@ -27,6 +27,7 @@ public class VehicleRadialMenu : Script
 	private const int TapOpenMs = 350;                       // a press shorter than this counts as a tap (menu stays open)
 	private const float TouchHoverDistance = 62f;            // bigger hit area around each button while using touch (normal: HoverDistance)
 	private const float TouchExtraReach = 12f;               // extra hit area for the two square boxes while using touch
+	private static readonly bool TouchDebug = true;           // shows live pointer numbers at the bottom of the screen while the menu is open (turn off when it works)
 	private const float TouchMoveEpsilon = 0.002f;           // how far the pointer must move (0-1 of the screen) to count as touch
 
 	private static readonly bool ControllerSupport = true;   // gamepad (Xbox / XInput) buttons for opening the menu and for keybinds
@@ -739,6 +740,8 @@ public class VehicleRadialMenu : Script
 		openedAtMs = Environment.TickCount;
 		lastAbsX = -1f;
 		lastAbsY = -1f;
+		lastWinX = -1f;
+		lastWinY = -1f;
 		touchUsed = false;
 		menuOpenedByPad = byPad;
 		padBlock = true;
@@ -1366,6 +1369,43 @@ public class VehicleRadialMenu : Script
 		}
 	}
 
+	[StructLayout(LayoutKind.Sequential)]
+	private struct WinPoint { public int X; public int Y; }
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct WinRect { public int Left, Top, Right, Bottom; }
+
+	[DllImport("user32.dll")] private static extern bool GetCursorPos(out WinPoint p);
+	[DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr hWnd, ref WinPoint p);
+	[DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out WinRect r);
+
+	private float lastWinX = -1f, lastWinY = -1f;
+
+	// The Windows cursor inside the game window, 0-1. False when it can't be read.
+	private static bool GetWindowCursor(out float nx, out float ny)
+	{
+		nx = 0f; ny = 0f;
+		try
+		{
+			IntPtr hwnd = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
+			if (hwnd == IntPtr.Zero) return false;
+			WinPoint pt;
+			WinRect rc;
+			if (!GetCursorPos(out pt)) return false;
+			if (!ScreenToClient(hwnd, ref pt)) return false;
+			if (!GetClientRect(hwnd, out rc)) return false;
+			int w = rc.Right - rc.Left, h = rc.Bottom - rc.Top;
+			if (w <= 0 || h <= 0) return false;
+			nx = Math.Max(0f, Math.Min(1f, pt.X / (float)w));
+			ny = Math.Max(0f, Math.Min(1f, pt.Y / (float)h));
+			return true;
+		}
+		catch (Exception)
+		{
+			return false;
+		}
+	}
+
 	private bool AnyHovered()
 	{
 		return hovered >= 0 || boxHovered || alarmHovered || cornerHovered || blurHovered || blinkSoundHovered || slowMoHovered || permBeltHovered;
@@ -1379,14 +1419,40 @@ public class VehicleRadialMenu : Script
 		float ax = Function.Call<float>(Hash.GET_DISABLED_CONTROL_NORMAL, 0, (int)Control.CursorX);
 		float ay = Function.Call<float>(Hash.GET_DISABLED_CONTROL_NORMAL, 0, (int)Control.CursorY);
 
-		bool moved = lastAbsX >= 0f && (Math.Abs(ax - lastAbsX) > TouchMoveEpsilon || Math.Abs(ay - lastAbsY) > TouchMoveEpsilon);
+		// second source: the Windows cursor over the game window (some streaming apps move that one)
+		float wx, wy;
+		bool haveWin = GetWindowCursor(out wx, out wy);
+
+		bool movedGame = lastAbsX >= 0f && (Math.Abs(ax - lastAbsX) > TouchMoveEpsilon || Math.Abs(ay - lastAbsY) > TouchMoveEpsilon);
+		bool movedWin = haveWin && lastWinX >= 0f && (Math.Abs(wx - lastWinX) > TouchMoveEpsilon || Math.Abs(wy - lastWinY) > TouchMoveEpsilon);
+
+		if (TouchDebug)
+		{
+			float ldx = Function.Call<float>(Hash.GET_DISABLED_CONTROL_NORMAL, 0, (int)Control.LookLeftRight);
+			float ldy = Function.Call<float>(Hash.GET_DISABLED_CONTROL_NORMAL, 0, (int)Control.LookUpDown);
+			Screen.ShowSubtitle("Game " + ax.ToString("0.00") + "," + ay.ToString("0.00") +
+				"  Win " + (haveWin ? wx.ToString("0.00") + "," + wy.ToString("0.00") : "n/a") +
+				"  Look " + ldx.ToString("0.00") + "," + ldy.ToString("0.00") +
+				"  Moved " + (movedGame ? "G" : "-") + (movedWin ? "W" : "-"), 100);
+		}
+
 		lastAbsX = ax;
 		lastAbsY = ay;
-		if (!moved) return false;
+		if (haveWin) { lastWinX = wx; lastWinY = wy; }
 
-		cursorX = (ax - 0.5f) * 1280f;
-		cursorY = (ay - 0.5f) * 720f;
-		return true;
+		if (movedGame)
+		{
+			cursorX = (ax - 0.5f) * 1280f;
+			cursorY = (ay - 0.5f) * 720f;
+			return true;
+		}
+		if (movedWin)
+		{
+			cursorX = (wx - 0.5f) * 1280f;
+			cursorY = (wy - 0.5f) * 720f;
+			return true;
+		}
+		return false;
 	}
 
 	private void DisableGameplayControls()
