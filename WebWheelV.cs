@@ -27,6 +27,9 @@ public class VehicleRadialMenu : Script
 	private const int TapOpenMs = 350;                       // a press shorter than this counts as a tap (menu stays open)
 	private const float TouchHoverDistance = 62f;            // bigger hit area around each button while using touch (normal: HoverDistance)
 	private const float TouchExtraReach = 12f;               // extra hit area for the two square boxes while using touch
+	private static readonly bool SwipeSnap = true;            // a swipe jumps the cursor to the next button in that direction (for apps that only send swipes as "look")
+	private const float SwipeStepDistance = 0.12f;           // how much swipe (sum of the look values) makes one jump; lower = more sensitive
+	private const int SwipeIdleResetMs = 150;                // pause in the swipe that forgets the part-swipe so far
 	private static readonly bool TouchDebug = true;           // shows live pointer numbers at the bottom of the screen while the menu is open (turn off when it works)
 	private const float TouchMoveEpsilon = 0.002f;           // how far the pointer must move (0-1 of the screen) to count as touch
 
@@ -742,6 +745,8 @@ public class VehicleRadialMenu : Script
 		lastAbsY = -1f;
 		lastWinX = -1f;
 		lastWinY = -1f;
+		swipeAccX = 0f;
+		swipeAccY = 0f;
 		touchUsed = false;
 		menuOpenedByPad = byPad;
 		padBlock = true;
@@ -1570,6 +1575,8 @@ public class VehicleRadialMenu : Script
 	}
 
 	private int snapLastMs;
+	private float swipeAccX, swipeAccY;
+	private int swipeLastMs;
 
 	// Moves the snap to the best button in the direction (dirX, dirY), a unit vector in screen space.
 	private void SnapStep(float dirX, float dirY)
@@ -1622,6 +1629,26 @@ public class VehicleRadialMenu : Script
 			touchUsed = false;   // the real mouse moved
 		}
 
+		if (SwipeSnap && !touchMoved)
+		{
+			int nowSwipe = Environment.TickCount;
+			if (Math.Abs(dx) > 0.001f || Math.Abs(dy) > 0.001f)
+			{
+				if (!snapMode) EnterSnapMode();
+				if (nowSwipe - swipeLastMs > SwipeIdleResetMs) { swipeAccX = 0f; swipeAccY = 0f; }
+				swipeLastMs = nowSwipe;
+				swipeAccX += dx;
+				swipeAccY += dy;
+				float swipeMag = (float)Math.Sqrt(swipeAccX * swipeAccX + swipeAccY * swipeAccY);
+				if (swipeMag >= SwipeStepDistance)
+				{
+					SnapStep(swipeAccX / swipeMag, swipeAccY / swipeMag);   // screen y points down, same as the look axis
+					swipeAccX = 0f;
+					swipeAccY = 0f;
+				}
+			}
+		}
+
 		if (touchMoved)
 		{
 			// the finger decides the position this frame
@@ -1634,7 +1661,7 @@ public class VehicleRadialMenu : Script
 				if (!snapMode) EnterSnapMode();
 				usingPad = true;
 			}
-			else if (snapMode && (Math.Abs(dx) > 0.01f || Math.Abs(dy) > 0.01f))
+			else if (snapMode && !SwipeSnap && (Math.Abs(dx) > 0.01f || Math.Abs(dy) > 0.01f))
 			{
 				// the stick is at rest but the look input still moves: that is the mouse, so give it back the free cursor
 				snapMode = false;
